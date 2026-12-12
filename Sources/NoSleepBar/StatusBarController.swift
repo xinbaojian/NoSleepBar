@@ -42,6 +42,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func setupStatusItem() {
         guard let button = statusItem.button else { return }
         button.image = icon(isOn: false)
+        // 不使用系统 toolTip：LSUIElement 应用的状态栏按钮一旦挂载 tooltip，
+        // 鼠标移出事件无法稳定投递，气泡会残留且无法消除。改用无障碍标签承载说明。
+        button.toolTip = nil
         // 同时接收左右键，在 action 中区分处理。
         button.target = self
         button.action = #selector(statusItemClicked(_:))
@@ -83,11 +86,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let eventType = NSApp.currentEvent?.type
         if eventType == .rightMouseUp {
-            let point = NSPoint(x: 0, y: sender.bounds.height)
-            menu.popUp(positioning: nil, at: point, in: sender)
+            showMenu()
         } else {
             toggle()
         }
+    }
+
+    /// 由系统托管菜单定位：临时挂载 menu 并模拟点击，菜单会紧贴图标下方对齐。
+    /// 自定义 popUp(at:) 需自行给锚点，AppKit 会把阴影与边距一并计入，导致明显垂直偏移。
+    private func showMenu() {
+        statusItem.menu = menu
+        // 菜单跟踪是模态循环，此调用在菜单关闭后才返回。
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    // MARK: - NSMenuDelegate
+
+    /// 菜单关闭后立即摘除，恢复左键点击切换的默认行为。
+    func menuDidClose(_ menu: NSMenu) {
+        statusItem.menu = nil
     }
 
     @objc private func toggle() {
@@ -217,21 +235,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     /// 刷新图标、菜单文案与时长勾选，UI 与断言状态同源。
     func refresh() {
         let isOn = power.isEnabled
+        let remaining: Int? = (isOn && expiryTimestamp > 0)
+            ? max(0, Int(expiryTimestamp - Date().timeIntervalSince1970))
+            : nil
 
         if let button = statusItem.button {
             button.image = icon(isOn: isOn)
-            if isOn && expiryTimestamp > 0 {
-                let remaining = max(0, Int(expiryTimestamp - Date().timeIntervalSince1970))
-                button.attributedTitle = remainingTitle(remaining)
-                button.toolTip = "常亮已开启 · 剩余 \(formatDuration(remaining)) · 右键管理"
-            } else {
-                button.attributedTitle = NSAttributedString(string: "")
-                button.toolTip = isOn ? "常亮已开启 · 不限时 · 右键管理" : "常亮已关闭 · 点击开启"
-            }
+            // 菜单栏只保留图标：每秒变化的倒计时标题会改变按钮宽度，导致菜单栏图标左右跳动。
+            button.attributedTitle = NSAttributedString(string: "")
+            updateAccessibility(isOn: isOn, remaining: remaining)
         }
 
-        if isOn && expiryTimestamp > 0 {
-            let remaining = max(0, Int(expiryTimestamp - Date().timeIntervalSince1970))
+        if let remaining {
             statusMenuItem.title = "状态：已开启 · 剩余 \(formatDuration(remaining))"
         } else {
             statusMenuItem.title = isOn ? "状态：已开启（不限时）" : "状态：已关闭（系统默认）"
@@ -247,21 +262,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         autoLaunchMenuItem.state = LoginItemManager.shared.isEnabled ? .on : .off
     }
 
-    /// 仅更新菜单栏与状态项的剩余时间（每秒调用，避免重建整个菜单）。
-    private func updateRemainingUI(_ remaining: Int) {
-        if let button = statusItem.button {
-            button.attributedTitle = remainingTitle(remaining)
-            button.toolTip = "常亮已开启 · 剩余 \(formatDuration(remaining)) · 右键管理"
+    /// 仅更新无障碍信息（每秒调用），不触碰 toolTip，避免系统气泡浮层残留。
+    private func updateAccessibility(isOn: Bool, remaining: Int?) {
+        guard let button = statusItem.button else { return }
+        if let remaining {
+            button.setAccessibilityLabel("常亮已开启，剩余 \(formatDuration(remaining))")
+        } else {
+            button.setAccessibilityLabel(isOn ? "常亮已开启，不限时" : "常亮已关闭")
         }
-        statusMenuItem.title = "状态：已开启 · 剩余 \(formatDuration(remaining))"
+        button.setAccessibilityHelp(isOn ? "点击关闭常亮，右键打开菜单" : "点击开启常亮，右键打开菜单")
     }
 
-    /// 菜单栏剩余时间文字，使用小字号并带前导空格与图标分隔。
-    private func remainingTitle(_ remaining: Int) -> NSAttributedString {
-        NSAttributedString(
-            string: " \(formatDuration(remaining))",
-            attributes: [.font: NSFont.menuBarFont(ofSize: 0), .foregroundColor: NSColor.controlTextColor]
-        )
+    /// 每秒仅刷新菜单内状态文案与无障碍信息；菜单栏图标保持不变，避免宽度抖动。
+    private func updateRemainingUI(_ remaining: Int) {
+        updateAccessibility(isOn: true, remaining: remaining)
+        statusMenuItem.title = "状态：已开启 · 剩余 \(formatDuration(remaining))"
     }
 
     /// 将秒数格式化为 X小时X分 / X分X秒 / X秒。
