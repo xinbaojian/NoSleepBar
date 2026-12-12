@@ -41,8 +41,11 @@
 ```
 NoSleepBar/
 ├── Package.swift                        SwiftPM 工程定义
-├── build.sh                             构建、打包、签名脚本
+├── Makefile                             构建、打包 DMG 与自动打 Tag 发版入口
+├── build.sh                             编译（Universal）、组装与 ad-hoc 签名脚本
 ├── gen_icon.swift                       App 图标生成脚本（AppKit 绘制）
+├── .github/workflows/
+│   └── release.yml                      Tag 触发自动打包 DMG 并发布至 GitHub Releases
 ├── Resources/
 │   ├── Info.plist                       App 配置（LSUIElement、图标引用等）
 │   └── AppIcon.icns                     App 图标（16~1024 多尺寸）
@@ -55,18 +58,28 @@ NoSleepBar/
     └── LoginItemManager.swift           开机自启（LaunchAgent）
 ```
 
-## 构建与安装
+## 构建与发版
 
 环境要求：macOS 11+，Xcode 命令行工具（Swift 5.9+）。
 
 ```bash
 cd /Users/xinbaojian/workspace/apple/NoSleepBar
-./build.sh                         # 编译并生成 NoSleepBar.app（含 ad-hoc 签名）
-cp -R NoSleepBar.app /Applications/ # 安装到本机
+make build                         # 编译 Universal App Bundle（arm64 + x86_64，含 ad-hoc 签名）
+make dmg                           # 本地打包 dist/NoSleepBar-<version>.dmg
+make install                       # 编译并安装到 /Applications/NoSleepBar.app
 open /Applications/NoSleepBar.app  # 启动
 ```
 
-说明：构建脚本使用 `swift build --disable-sandbox`（本环境下 SwiftPM 沙箱受限），打包后执行 ad-hoc 签名。
+发版（推送 `v*.*.*` Tag，自动触发 GitHub Actions 打包 DMG 并发布至 [GitHub Releases](https://github.com/xinbaojian/NoSleepBar/releases)）：
+
+```bash
+make release                       # 首次发版使用 Info.plist 版本，后续自动递增 patch
+make release VERSION=1.2.0         # 指定版本号（支持 1.2.0 或 v1.2.0）
+make release BUMP=minor            # 语义化递增（patch / minor / major）
+make release DRY_RUN=1             # 预演检查，不修改文件、不打标签、不推送
+```
+
+说明：构建脚本默认产出 `arm64` + `x86_64` Universal 二进制，使用 `swift build --disable-sandbox` 并执行 ad-hoc 签名。
 
 如需重新生成图标：
 
